@@ -5,13 +5,18 @@ from uuid import UUID
 from backend.application.payments.payment_status import (
     PaymentStatusLookupError,
     PaymentStatusProvider,
+    find_payment_mismatch,
 )
 from backend.models.bookings import BookingStatus
+from backend.utils.log_manager import get_app_logger
+
+logger = get_app_logger(__name__)
 
 
 PENDING_PAYMENT_MESSAGE = (
     "Payment is pending. Please complete the payment or try again."
 )
+UNVERIFIED_PAYMENT_MESSAGE = "Payment could not be verified for this booking"
 
 
 @dataclass(frozen=True)
@@ -20,6 +25,7 @@ class PaymentCallbackBookingRecord:
     user_id: UUID
     user_email: str
     pnr: str
+    total_price: float
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,31 @@ class ProcessPaymentCallback:
         payment_status: dict[str, Any],
         payment_order_id: str,
     ) -> ProcessedPaymentCallback:
+        error = payment_status.get("error") or {}
+        is_awaiting_payment = error.get("code") == "payment_details_not_found"
+
+        mismatch = find_payment_mismatch(
+            booking_id=booking.id,
+            expected_amount=booking.total_price,
+            payment_status=payment_status,
+        )
+        if mismatch:
+            logger.warning(
+                "Payment callback not applied: booking_id=%s payment_order_id=%r reason=%s",
+                booking.id,
+                payment_order_id,
+                mismatch,
+            )
+            return ProcessedPaymentCallback(
+                status="pending" if is_awaiting_payment else "error",
+                message=(
+                    PENDING_PAYMENT_MESSAGE
+                    if is_awaiting_payment
+                    else UNVERIFIED_PAYMENT_MESSAGE
+                ),
+                payment_order_id=payment_order_id,
+            )
+
         status_code = payment_status.get("status_code")
 
         if status_code == 1:
@@ -190,8 +221,7 @@ class ProcessPaymentCallback:
         self.booking_repository.update_payment_booking_status(
             booking.id, BookingStatus.PENDING
         )
-        error = payment_status.get("error", {})
-        if error and error.get("code") == "payment_details_not_found":
+        if is_awaiting_payment:
             return ProcessedPaymentCallback(
                 status="pending",
                 message=PENDING_PAYMENT_MESSAGE,

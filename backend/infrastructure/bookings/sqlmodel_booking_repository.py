@@ -160,6 +160,7 @@ class SqlModelBookingRepository:
             user_id=booking.user_id,
             user_email=booking.user.email,
             pnr=pnr,
+            total_price=booking.total_price,
         )
 
     def get_payment_notification_booking(
@@ -184,6 +185,7 @@ class SqlModelBookingRepository:
             user_id=booking.user_id,
             user_email=booking.user.email,
             pnr=pnr,
+            total_price=booking.total_price,
         )
 
     def get_user_bookings(

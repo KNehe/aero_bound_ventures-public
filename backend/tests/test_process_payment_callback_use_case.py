@@ -4,6 +4,7 @@ import pytest
 
 from backend.application.payments.process_payment_callback import (
     PENDING_PAYMENT_MESSAGE,
+    UNVERIFIED_PAYMENT_MESSAGE,
     PaymentCallbackBookingRecord,
     ProcessPaymentCallbackCommand,
     ProcessPaymentCallback,
@@ -62,6 +63,7 @@ def build_booking() -> PaymentCallbackBookingRecord:
         user_id=uuid4(),
         user_email="traveler@example.com",
         pnr="ABC123",
+        total_price=100.0,
     )
 
 
@@ -76,6 +78,10 @@ def build_use_case(
     )
     provider = StubPaymentStatusProvider(payment_status, error)
     publisher = StubPaymentEventPublisher()
+    if booking is not None and payment_status is not None:
+        payment_status.setdefault(
+            "merchant_reference", f"{repository.booking.id}-1234567890"
+        )
     use_case = ProcessPaymentCallback(
         booking_repository=repository,
         payment_status_provider=provider,
@@ -100,6 +106,7 @@ async def test_process_payment_callback_marks_success_and_publishes_event():
             "status_code": 1,
             "payment_method": "Visa",
             "amount": 100,
+            "currency": "USD",
             "confirmation_code": "CONFIRM123",
         },
     )
@@ -246,3 +253,72 @@ async def test_process_payment_callback_keeps_plain_uuid_reference_intact():
     assert repository.status_updates == [
         {"booking_id": booking.id, "status": BookingStatus.REVERSED}
     ]
+
+
+MISMATCHED_PAYMENTS = [
+    pytest.param({"merchant_reference": f"{uuid4()}-1234567890"}, id="other-booking"),
+    pytest.param({"merchant_reference": None}, id="missing-reference"),
+    pytest.param({"amount": 99.99}, id="underpaid"),
+    pytest.param({"amount": None}, id="missing-amount"),
+    pytest.param({"amount": "NaN"}, id="nan-amount"),
+    pytest.param({"currency": "KES"}, id="other-currency"),
+    pytest.param({"currency": None}, id="missing-currency"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", MISMATCHED_PAYMENTS)
+async def test_process_payment_callback_ignores_completed_payment_not_matching_booking(
+    overrides,
+):
+    use_case, repository, _provider, publisher = build_use_case(
+        payment_status={
+            "status_code": 1,
+            "amount": 100,
+            "currency": "USD",
+            **overrides,
+        },
+    )
+
+    result = await use_case.execute(build_command())
+
+    assert result.status == "error"
+    assert result.message == UNVERIFIED_PAYMENT_MESSAGE
+    assert repository.status_updates == []
+    assert publisher.successful == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [0, 2, 3])
+async def test_process_payment_callback_ignores_other_bookings_unsuccessful_payment(
+    status_code,
+):
+    use_case, repository, _provider, publisher = build_use_case(
+        payment_status={
+            "status_code": status_code,
+            "merchant_reference": f"{uuid4()}-1234567890",
+        },
+    )
+
+    result = await use_case.execute(build_command())
+
+    assert result.status == "error"
+    assert repository.status_updates == []
+    assert publisher.failed == []
+
+
+@pytest.mark.asyncio
+async def test_process_payment_callback_reports_pending_without_update_when_unreferenced():
+    use_case, repository, _provider, _publisher = build_use_case(
+        payment_status={
+            "status_code": 0,
+            "merchant_reference": None,
+            "error": {"code": "payment_details_not_found"},
+        },
+    )
+
+    result = await use_case.execute(build_command())
+
+    assert result.status == "pending"
+    assert result.message == PENDING_PAYMENT_MESSAGE
+    assert repository.status_updates == []

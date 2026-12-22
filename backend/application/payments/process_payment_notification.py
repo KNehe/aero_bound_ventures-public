@@ -2,8 +2,14 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
-from backend.application.payments.payment_status import PaymentStatusProvider
+from backend.application.payments.payment_status import (
+    PaymentStatusProvider,
+    find_payment_mismatch,
+)
 from backend.models.bookings import BookingStatus
+from backend.utils.log_manager import get_app_logger
+
+logger = get_app_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -12,6 +18,7 @@ class PaymentNotificationBookingRecord:
     user_id: UUID
     user_email: str
     pnr: str
+    total_price: float
 
 
 @dataclass(frozen=True)
@@ -84,6 +91,21 @@ class ProcessPaymentNotification:
             payment_status = await self.payment_status_provider.get_payment_status(
                 command.payment_order_id
             )
+            mismatch = find_payment_mismatch(
+                booking_id=booking.id,
+                expected_amount=booking.total_price,
+                payment_status=payment_status,
+            )
+            if mismatch:
+                logger.warning(
+                    "Payment notification not applied: booking_id=%s "
+                    "payment_order_id=%r reason=%s",
+                    booking.id,
+                    command.payment_order_id,
+                    mismatch,
+                )
+                return self._failure_response(command)
+
             self._apply_payment_status(
                 booking=booking,
                 payment_status=payment_status,

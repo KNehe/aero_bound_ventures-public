@@ -1,5 +1,11 @@
+import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
+from uuid import UUID
+
+PAYMENT_COMPLETED = 1
+PAYMENT_CURRENCY = "USD"
 
 
 @dataclass(frozen=True)
@@ -55,6 +61,44 @@ class PaymentStatus:
             "currency": self.currency,
             "error": self.error,
         }
+
+
+def find_payment_mismatch(
+    *,
+    booking_id: UUID,
+    expected_amount: float,
+    payment_status: dict[str, Any],
+) -> str | None:
+    """Return why a provider payment does not belong to a booking, if it does not.
+
+    Callback and IPN query parameters are untrusted, so the provider's own record
+    must name the booking before its status is applied. A completed payment must
+    also cover the stored booking total.
+    """
+    # The Pesapal client appends "-<timestamp>" to keep each request ID unique.
+    reference = str(payment_status.get("merchant_reference") or "")
+    if not re.fullmatch(rf"{re.escape(str(booking_id))}(-[0-9]+)?", reference):
+        return "merchant reference does not match the booking"
+
+    if payment_status.get("status_code") != PAYMENT_COMPLETED:
+        return None
+
+    currency = str(payment_status.get("currency") or "").strip().upper()
+    if currency != PAYMENT_CURRENCY:
+        return f"currency is not {PAYMENT_CURRENCY}"
+
+    paid_amount = _to_cents(payment_status.get("amount"))
+    if paid_amount is None or paid_amount != _to_cents(expected_amount):
+        return "amount does not match the booking total"
+
+    return None
+
+
+def _to_cents(amount: Any) -> Decimal | None:
+    try:
+        return Decimal(str(amount)).quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None
 
 
 class PaymentStatusLookupError(Exception):
