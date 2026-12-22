@@ -244,8 +244,12 @@ class ProcessPaymentCallback:
         payment_order_id: str,
         error: Exception,
     ) -> ProcessedPaymentCallback:
-        self.booking_repository.update_payment_booking_status(
-            booking.id, BookingStatus.CANCELLED
+        # The payment outcome is unknown, so the booking keeps its current status.
+        logger.error(
+            "Payment callback failed: booking_id=%s payment_order_id=%r",
+            booking.id,
+            payment_order_id,
+            exc_info=error,
         )
         return ProcessedPaymentCallback(
             status="error",

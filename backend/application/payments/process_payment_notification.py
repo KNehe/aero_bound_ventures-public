@@ -112,8 +112,11 @@ class ProcessPaymentNotification:
             )
             return self._success_response(command)
         except Exception:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.CANCELLED
+            # The payment outcome is unknown, so the booking keeps its current status.
+            logger.exception(
+                "Payment notification failed: booking_id=%s payment_order_id=%r",
+                booking.id,
+                command.payment_order_id,
             )
             return self._failure_response(command)
 

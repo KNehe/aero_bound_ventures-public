@@ -214,7 +214,7 @@ async def test_process_payment_notification_returns_failure_when_booking_not_fou
 
 
 @pytest.mark.asyncio
-async def test_process_payment_notification_marks_cancelled_on_processing_error():
+async def test_process_payment_notification_keeps_booking_status_on_processing_error():
     booking = build_booking()
     use_case, repository, _provider, publisher = build_use_case(
         booking=booking,
@@ -224,9 +224,7 @@ async def test_process_payment_notification_marks_cancelled_on_processing_error(
     result = await use_case.execute(build_command())
 
     assert result.status == 500
-    assert repository.status_updates == [
-        {"booking_id": booking.id, "status": BookingStatus.CANCELLED}
-    ]
+    assert repository.status_updates == []
     assert publisher.successful == []
 
 

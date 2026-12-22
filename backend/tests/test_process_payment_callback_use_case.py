@@ -204,9 +204,9 @@ async def test_process_payment_callback_handles_pending_payment_error_without_up
 
 
 @pytest.mark.asyncio
-async def test_process_payment_callback_marks_cancelled_on_processing_error():
+async def test_process_payment_callback_keeps_booking_status_on_processing_error():
     booking = build_booking()
-    use_case, repository, _provider, _publisher = build_use_case(
+    use_case, repository, _provider, publisher = build_use_case(
         booking=booking,
         error=PaymentStatusLookupError("Provider unavailable"),
     )
@@ -215,9 +215,9 @@ async def test_process_payment_callback_marks_cancelled_on_processing_error():
 
     assert result.status == "error"
     assert result.message == "Error processing callback: Provider unavailable"
-    assert repository.status_updates == [
-        {"booking_id": booking.id, "status": BookingStatus.CANCELLED}
-    ]
+    assert repository.status_updates == []
+    assert publisher.successful == []
+    assert publisher.failed == []
 
 
 @pytest.mark.asyncio

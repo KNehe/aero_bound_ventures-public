@@ -24,14 +24,16 @@ def user(session):
     return create_user(session, "payer@example.com", "pass")
 
 
-def add_booking(session, user, *, total_price: float) -> Booking:
+def add_booking(
+    session, user, *, total_price: float, status: str = BookingStatus.CONFIRMED
+) -> Booking:
     return create_booking(
         session,
         Booking(
             user_id=user.id,
             flight_order_id="ORDER",
             total_price=total_price,
-            status=BookingStatus.CONFIRMED,
+            status=status,
             amadeus_order_response={},
         ),
     )
@@ -89,3 +91,20 @@ def test_payment_for_one_booking_cannot_pay_for_another(
     assert response.json()["status"] in ("error", 500)
     session.refresh(expensive)
     assert expensive.status == BookingStatus.CONFIRMED
+
+
+@pytest.mark.parametrize("endpoint", ["callback", "ipn"])
+def test_failed_status_lookup_does_not_cancel_paid_booking(
+    client, session, gateway, user, monkeypatch, endpoint
+):
+    async def fail_lookup(payment_order_id: str):
+        raise TimeoutError("Provider timed out")
+
+    monkeypatch.setattr(gateway, "get_payment_status", fail_lookup)
+    booking = add_booking(session, user, total_price=120.1, status=BookingStatus.PAID)
+
+    response = notify(client, endpoint, payment_order_id="track_123", booking=booking)
+
+    assert response.json()["status"] in ("error", 500)
+    session.refresh(booking)
+    assert booking.status == BookingStatus.PAID
