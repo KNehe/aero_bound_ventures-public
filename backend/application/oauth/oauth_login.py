@@ -80,6 +80,10 @@ class OAuthUserInfoIncomplete(OAuthError):
     pass
 
 
+class OAuthEmailNotVerified(OAuthError):
+    pass
+
+
 class OAuthIdentityProvider(Protocol):
     def is_configured(self) -> bool: ...
 

@@ -2,6 +2,7 @@ from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from backend.application.oauth.oauth_login import (
@@ -13,6 +14,7 @@ from backend.application.oauth.oauth_login import (
     OAuthLoginAttempt,
     OAuthUserRecord,
 )
+from backend.crud.users import create_user, get_user_by_email
 from backend.infrastructure.oauth.google_oauth_provider import GoogleOAuthProvider
 from backend.infrastructure.oauth.jwt_login_token_signer import JwtLoginTokenSigner
 from backend.routers.oauth import (
@@ -219,3 +221,41 @@ def test_login_token_expires_and_cannot_be_changed(monkeypatch):
         timedelta(seconds=-1),
     )
     assert signer.read(signer.sign(attempt)) is None
+
+
+@pytest.mark.parametrize(
+    ("verified", "signed_in"),
+    [
+        ({"verified_email": True}, True),
+        ({"verified_email": False}, False),
+        ({"verified_email": "true"}, False),
+        ({}, False),
+    ],
+)
+def test_google_login_links_an_account_only_with_a_verified_email(
+    client, session, monkeypatch, verified, signed_in
+):
+    """Only Google's HTTP responses are replaced, so the real provider runs."""
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-id")
+    create_user(session, "owner@example.com", "pass")
+
+    def google_response(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "google-token"})
+        return httpx.Response(
+            200, json={"id": "g-1", "email": "owner@example.com", **verified}
+        )
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "backend.infrastructure.oauth.google_oauth_provider.httpx.AsyncClient",
+        lambda: async_client(transport=httpx.MockTransport(google_response)),
+    )
+
+    response = finish_login(client, start_login(client))
+
+    assert is_signed_in(response) is signed_in
+    linked = get_user_by_email(session, "owner@example.com").google_id
+    assert linked == ("g-1" if signed_in else None)
+    if not signed_in:
+        assert response.headers["location"].endswith("error=email_not_verified")

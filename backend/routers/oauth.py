@@ -16,6 +16,7 @@ from sqlmodel import Session
 
 from backend.application.oauth.oauth_login import (
     OAuthAuthorizationCodeMissing,
+    OAuthEmailNotVerified,
     OAuthNotConfigured,
     OAuthProviderReturnedError,
     OAuthStateInvalid,
@@ -183,6 +184,9 @@ async def google_callback(
     except OAuthUserInfoFetchFailed as exc:
         logger.error(f"Failed to fetch user info from Google: {str(exc)}")
         return _frontend_error_redirect("userinfo_failed")
+    except OAuthEmailNotVerified:
+        logger.warning("Google login refused: the email is not verified")
+        return _frontend_error_redirect("email_not_verified")
     except OAuthUserInfoIncomplete:
         logger.error("Google user info missing email or id")
         return _frontend_error_redirect("missing_email")
