@@ -116,6 +116,12 @@ class SqlModelBookingRepository:
             pnr=pnr,
         )
 
+    def update_booking_status(self, booking_id: UUID, status: str) -> None:
+        self.session.exec(
+            update(Booking).where(Booking.id == booking_id).values(status=status)
+        )
+        self.session.commit()
+
     def get_user_booking_for_seat_map(
         self, *, booking_id: UUID, user_id: UUID
     ) -> SeatMapBookingRecord | None:
