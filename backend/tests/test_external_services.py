@@ -222,7 +222,7 @@ class StubRequestPaymentRefundUseCase:
         return RequestedPaymentRefund(
             status="200",
             message="Refund request submitted",
-            confirmation_code=command.confirmation_code,
+            confirmation_code="CONFIRM123",
         )
 
 
@@ -374,8 +374,9 @@ def test_request_refund_route_uses_refund_use_case(client, test_user, auth_heade
     client.app.dependency_overrides[get_request_payment_refund_use_case] = (
         lambda: use_case
     )
+    booking_id = uuid.uuid4()
     payload = {
-        "confirmation_code": "CONFIRM123",
+        "booking_id": str(booking_id),
         "amount": 25.5,
         "remarks": "Customer requested itinerary change",
     }
@@ -395,7 +396,7 @@ def test_request_refund_route_uses_refund_use_case(client, test_user, auth_heade
     assert use_case.calls[0]["user_id"] == test_user.id
     assert use_case.calls[0]["user_email"] == test_user.email
     command = use_case.calls[0]["command"]
-    assert command.confirmation_code == "CONFIRM123"
+    assert command.booking_id == booking_id
     assert command.amount == 25.5
     assert command.remarks == "Customer requested itinerary change"
 

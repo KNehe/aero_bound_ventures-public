@@ -100,14 +100,14 @@ def find_payment_mismatch(
     if currency != PAYMENT_CURRENCY:
         return f"currency is not {PAYMENT_CURRENCY}"
 
-    paid_amount = _to_cents(payment_status.get("amount"))
-    if paid_amount is None or paid_amount != _to_cents(expected_amount):
+    paid_amount = to_cents(payment_status.get("amount"))
+    if paid_amount is None or paid_amount != to_cents(expected_amount):
         return "amount does not match the booking total"
 
     return None
 
 
-def _to_cents(amount: Any) -> Decimal | None:
+def to_cents(amount: Any) -> Decimal | None:
     try:
         return Decimal(str(amount)).quantize(Decimal("0.01"))
     except InvalidOperation:

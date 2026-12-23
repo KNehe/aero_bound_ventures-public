@@ -1,5 +1,7 @@
 """Payment schemas for Pesapal integration"""
 
+from uuid import UUID
+
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
@@ -75,9 +77,7 @@ class PesapalTransactionStatus(BaseModel):
 class RefundRequest(BaseModel):
     """Request to initiate a refund via Pesapal"""
 
-    confirmation_code: str = Field(
-        ..., description="Payment confirmation code from transaction status"
-    )
+    booking_id: UUID = Field(..., description="Booking whose payment to refund")
     amount: float = Field(..., gt=0, description="Amount to refund")
     remarks: str = Field(
         ..., min_length=5, max_length=500, description="Reason for the refund"

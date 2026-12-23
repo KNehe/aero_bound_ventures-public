@@ -1,7 +1,8 @@
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from sqlmodel import Session, select
+from sqlmodel import Session, select, update
 
 from backend.application.bookings.create_flight_order import (
     CreatedFlightBooking,
@@ -24,7 +25,8 @@ from backend.application.payments.process_payment_callback import (
 from backend.application.payments.process_payment_notification import (
     PaymentNotificationBookingRecord,
 )
-from backend.models.bookings import Booking
+from backend.application.payments.request_payment_refund import RefundBookingRecord
+from backend.models.bookings import Booking, BookingStatus
 from backend.crud.bookings import get_user_bookings_cursor
 
 
@@ -244,3 +246,53 @@ class SqlModelBookingRepository:
         self.session.add(booking)
         self.session.commit()
         self.session.refresh(booking)
+
+    def record_completed_payment(self, booking_id: UUID, payment_order_id: str) -> None:
+        booking = self.session.exec(
+            select(Booking).where(Booking.id == booking_id)
+        ).first()
+        if not booking:
+            return
+
+        booking.status = BookingStatus.PAID
+        booking.payment_order_id = payment_order_id
+        self.session.add(booking)
+        self.session.commit()
+        self.session.refresh(booking)
+
+    def get_user_booking_to_refund(
+        self, *, booking_id: UUID, user_id: UUID
+    ) -> RefundBookingRecord | None:
+        booking = self.session.exec(
+            select(Booking)
+            .where(Booking.id == booking_id)
+            .where(Booking.user_id == user_id)
+        ).first()
+        if not booking:
+            return None
+
+        return RefundBookingRecord(
+            id=booking.id,
+            total_price=booking.total_price,
+            payment_order_id=booking.payment_order_id,
+            refund_requested=booking.refund_requested_at is not None,
+        )
+
+    def claim_refund(self, booking_id: UUID) -> bool:
+        # One conditional UPDATE, so only one of two simultaneous requests wins.
+        result = self.session.exec(
+            update(Booking)
+            .where(Booking.id == booking_id)
+            .where(Booking.refund_requested_at.is_(None))
+            .values(refund_requested_at=datetime.now(timezone.utc))
+        )
+        self.session.commit()
+        return result.rowcount == 1
+
+    def release_refund(self, booking_id: UUID) -> None:
+        self.session.exec(
+            update(Booking)
+            .where(Booking.id == booking_id)
+            .values(refund_requested_at=None)
+        )
+        self.session.commit()

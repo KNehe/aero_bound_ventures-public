@@ -40,6 +40,13 @@ class Booking(SQLModel, table=True):
     amadeus_order_response: dict | None = Field(default=None, sa_column=Column(JSON))
     ticket_url: str | None = Field(default=None, nullable=True)
 
+    # Set once the provider confirms a completed payment for this booking.
+    payment_order_id: str | None = Field(default=None, nullable=True)
+    # Kept separate from status, which cancellations and payment callbacks change.
+    refund_requested_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+
     __table_args__ = (
         Index("ix_booking_cursor", "created_at", "id"),
         Index("ix_booking_user_cursor", "user_id", "created_at", "id"),

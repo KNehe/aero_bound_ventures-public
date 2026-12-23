@@ -31,6 +31,15 @@ class StubCallbackBookingRepository:
     def update_payment_booking_status(self, booking_id, status: str) -> None:
         self.status_updates.append({"booking_id": booking_id, "status": status})
 
+    def record_completed_payment(self, booking_id, payment_order_id: str) -> None:
+        self.status_updates.append(
+            {
+                "booking_id": booking_id,
+                "status": BookingStatus.PAID,
+                "payment_order_id": payment_order_id,
+            }
+        )
+
 
 class StubPaymentStatusProvider:
     def __init__(self, payment_status=None, error: Exception | None = None):
@@ -123,7 +132,11 @@ async def test_process_payment_callback_marks_success_and_publishes_event():
     }
     assert repository.lookup_calls == ["booking-id"]
     assert repository.status_updates == [
-        {"booking_id": booking.id, "status": BookingStatus.PAID}
+        {
+            "booking_id": booking.id,
+            "status": BookingStatus.PAID,
+            "payment_order_id": "track_123",
+        }
     ]
     assert publisher.successful == [
         {

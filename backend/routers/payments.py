@@ -35,6 +35,8 @@ from backend.application.payments.request_payment_refund import (
     PaymentRefundCommand,
     PaymentRefundProcessingError,
     PaymentRefundValidationError,
+    RefundBookingNotFound,
+    RefundNotAllowed,
     RequestPaymentRefund,
 )
 from backend.crud.database import get_session
@@ -108,9 +110,14 @@ def get_payment_status_use_case(
     )
 
 
-def get_request_payment_refund_use_case() -> RequestPaymentRefund:
+def get_request_payment_refund_use_case(
+    session: Session = Depends(get_session),
+) -> RequestPaymentRefund:
+    payment_gateway = get_payment_gateway()
     return RequestPaymentRefund(
-        refund_provider=get_payment_gateway(),
+        booking_repository=SqlModelBookingRepository(session),
+        payment_status_provider=payment_gateway,
+        refund_provider=payment_gateway,
         refund_event_publisher=KafkaPaymentEventPublisher(kafka_producer),
     )
 
@@ -317,12 +324,16 @@ async def request_payment_refund(
             user_id=current_user.id,
             user_email=current_user.email,
             command=PaymentRefundCommand(
-                confirmation_code=refund_request.confirmation_code,
+                booking_id=refund_request.booking_id,
                 amount=refund_request.amount,
                 remarks=refund_request.remarks,
             ),
         )
         return RefundResponse(**result.as_response())
+    except RefundBookingNotFound as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except RefundNotAllowed as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except PaymentRefundValidationError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except PaymentRefundProcessingError as e:

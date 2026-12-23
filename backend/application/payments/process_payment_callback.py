@@ -65,6 +65,10 @@ class PaymentCallbackBookingRepository(Protocol):
 
     def update_payment_booking_status(self, booking_id: UUID, status: str) -> None: ...
 
+    def record_completed_payment(
+        self, booking_id: UUID, payment_order_id: str
+    ) -> None: ...
+
 
 class PaymentCallbackEventPublisher(Protocol):
     def publish_payment_successful(
@@ -173,8 +177,8 @@ class ProcessPaymentCallback:
         status_code = payment_status.get("status_code")
 
         if status_code == 1:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.PAID
+            self.booking_repository.record_completed_payment(
+                booking.id, payment_order_id
             )
             self.event_publisher.publish_payment_successful(
                 booking_id=booking.id,
