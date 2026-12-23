@@ -7,6 +7,7 @@ from backend.application.bookings.create_flight_order import (
 )
 from backend.application.bookings.cancel_booking import (
     BookingAlreadyCancelled,
+    BookingCancellationNotConfirmed,
     BookingCannotBeCancelled,
     BookingNotFound,
     CancelBooking,
@@ -429,6 +430,7 @@ async def cancel_booking(
         HTTPException 404: If booking not found
         HTTPException 403: If user doesn't own the booking
         HTTPException 400: If booking cannot be cancelled
+        HTTPException 502: If the airline did not confirm the cancellation
     """
     logger.info(
         f"Booking cancellation initiated for booking_id: {booking_id}, user_id: {current_user.id}"
@@ -468,6 +470,8 @@ async def cancel_booking(
             status_code=400,
             detail="Booking with status 'reversed', 'failed', or 'refunded' cannot be cancelled",
         )
+    except BookingCancellationNotConfirmed as error:
+        raise HTTPException(status_code=502, detail=str(error))
     except HTTPException:
         raise
     except Exception:

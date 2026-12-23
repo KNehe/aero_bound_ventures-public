@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+from amadeus import ResponseError
 
 from backend.crud.bookings import create_booking
 from backend.crud.users import create_user
@@ -76,3 +77,37 @@ def test_cancelling_leaves_other_bookings_alone(
     assert response.status_code == 200
     session.refresh(other_booking)
     assert other_booking.status == BookingStatus.CONFIRMED
+
+
+@pytest.mark.parametrize(
+    "airline_error",
+    [
+        ResponseError(MagicMock(status_code=500, parsed=False)),
+        TimeoutError("The airline did not answer"),
+    ],
+)
+def test_booking_is_kept_when_the_airline_does_not_confirm(
+    client, session, airline, events, paid_booking, airline_error
+):
+    airline.cancel_flight_order.side_effect = airline_error
+
+    response = client.delete(f"{BOOKINGS_PREFIX}/{paid_booking.id}")
+
+    assert response.status_code == 502
+    session.refresh(paid_booking)
+    assert paid_booking.status == BookingStatus.PAID
+    events.send.assert_not_called()
+
+
+def test_cancelling_can_be_retried_after_an_airline_failure(
+    client, session, airline, events, paid_booking
+):
+    airline.cancel_flight_order.side_effect = [TimeoutError, None]
+
+    first = client.delete(f"{BOOKINGS_PREFIX}/{paid_booking.id}")
+    second = client.delete(f"{BOOKINGS_PREFIX}/{paid_booking.id}")
+
+    assert (first.status_code, second.status_code) == (502, 200)
+    session.refresh(paid_booking)
+    assert paid_booking.status == BookingStatus.CANCELLED
+    events.send.assert_called_once()
