@@ -188,8 +188,8 @@ class StubGetPaymentStatusUseCase:
     def __init__(self):
         self.calls = []
 
-    async def execute(self, payment_order_id: str):
-        self.calls.append(payment_order_id)
+    async def execute(self, *, user_id, payment_order_id: str):
+        self.calls.append((user_id, payment_order_id))
         return PaymentStatus(
             payment_method="Visa",
             amount=100,
@@ -338,7 +338,7 @@ def test_payment_notification_route_uses_notification_use_case(client):
     assert use_case.calls[0].notification_type == "IPNCHANGE"
 
 
-def test_payment_status_route_uses_status_use_case(client, auth_header):
+def test_payment_status_route_uses_status_use_case(client, test_user, auth_header):
     use_case = StubGetPaymentStatusUseCase()
     client.app.dependency_overrides[get_payment_status_use_case] = lambda: use_case
 
@@ -366,7 +366,7 @@ def test_payment_status_route_uses_status_use_case(client, auth_header):
         "currency": "USD",
         "error": None,
     }
-    assert use_case.calls == ["track_123"]
+    assert use_case.calls == [(test_user.id, "track_123")]
 
 
 def test_request_refund_route_uses_refund_use_case(client, test_user, auth_header):

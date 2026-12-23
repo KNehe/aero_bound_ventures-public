@@ -63,6 +63,18 @@ class PaymentStatus:
         }
 
 
+def booking_id_from_reference(merchant_reference: Any) -> UUID | None:
+    """Return the booking a provider's merchant reference names, if it names one."""
+    # The Pesapal client appends "-<timestamp>" to keep each request ID unique.
+    match = re.fullmatch(r"([0-9a-fA-F-]{36})(-[0-9]+)?", str(merchant_reference or ""))
+    if not match:
+        return None
+    try:
+        return UUID(match.group(1))
+    except ValueError:
+        return None
+
+
 def find_payment_mismatch(
     *,
     booking_id: UUID,
@@ -75,9 +87,10 @@ def find_payment_mismatch(
     must name the booking before its status is applied. A completed payment must
     also cover the stored booking total.
     """
-    # The Pesapal client appends "-<timestamp>" to keep each request ID unique.
-    reference = str(payment_status.get("merchant_reference") or "")
-    if not re.fullmatch(rf"{re.escape(str(booking_id))}(-[0-9]+)?", reference):
+    if (
+        booking_id_from_reference(payment_status.get("merchant_reference"))
+        != booking_id
+    ):
         return "merchant reference does not match the booking"
 
     if payment_status.get("status_code") != PAYMENT_COMPLETED:

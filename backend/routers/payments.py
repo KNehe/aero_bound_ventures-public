@@ -20,6 +20,7 @@ from backend.application.payments.initiate_payment import (
 from backend.application.payments.get_payment_status import (
     GetPaymentStatus,
     InvalidPaymentStatusRequest,
+    PaymentNotFound,
     PaymentStatusProviderError,
 )
 from backend.application.payments.process_payment_callback import (
@@ -63,13 +64,17 @@ from backend.utils.kafka import kafka_producer
 router = APIRouter(prefix="/payments", tags=["payments"])
 
 
+def get_payment_gateway() -> PaymentProviderGateway:
+    return PaymentProviderGateway(payment_provider_client)
+
+
 def get_initiate_payment_use_case(
     session: Session = Depends(get_session),
 ) -> InitiatePayment:
     frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
     return InitiatePayment(
         booking_repository=SqlModelBookingRepository(session),
-        payment_initiation_provider=PaymentProviderGateway(payment_provider_client),
+        payment_initiation_provider=get_payment_gateway(),
         default_callback_url=f"{frontend_url}/booking/payment/callback",
     )
 
@@ -79,7 +84,7 @@ def get_process_payment_callback_use_case(
 ) -> ProcessPaymentCallback:
     return ProcessPaymentCallback(
         booking_repository=SqlModelBookingRepository(session),
-        payment_status_provider=PaymentProviderGateway(payment_provider_client),
+        payment_status_provider=get_payment_gateway(),
         event_publisher=KafkaPaymentEventPublisher(kafka_producer),
     )
 
@@ -89,20 +94,23 @@ def get_process_payment_notification_use_case(
 ) -> ProcessPaymentNotification:
     return ProcessPaymentNotification(
         booking_repository=SqlModelBookingRepository(session),
-        payment_status_provider=PaymentProviderGateway(payment_provider_client),
+        payment_status_provider=get_payment_gateway(),
         event_publisher=KafkaPaymentEventPublisher(kafka_producer),
     )
 
 
-def get_payment_status_use_case() -> GetPaymentStatus:
+def get_payment_status_use_case(
+    session: Session = Depends(get_session),
+) -> GetPaymentStatus:
     return GetPaymentStatus(
-        payment_status_provider=PaymentProviderGateway(payment_provider_client),
+        booking_repository=SqlModelBookingRepository(session),
+        payment_status_provider=get_payment_gateway(),
     )
 
 
 def get_request_payment_refund_use_case() -> RequestPaymentRefund:
     return RequestPaymentRefund(
-        refund_provider=PaymentProviderGateway(payment_provider_client),
+        refund_provider=get_payment_gateway(),
         refund_event_publisher=KafkaPaymentEventPublisher(kafka_producer),
     )
 
@@ -267,14 +275,21 @@ async def get_payment_status(
 
     Args:
         payment_order_id: Provider payment order ID
-        current_user: Authenticated user (any authenticated user can check)
+        current_user: Authenticated user, who must own the booking the payment is for
 
     Returns:
         Transaction status details
     """
     try:
-        result = await payment_status_use_case.execute(payment_order_id)
+        result = await payment_status_use_case.execute(
+            user_id=current_user.id,
+            payment_order_id=payment_order_id,
+        )
         return PesapalTransactionStatus(**result.as_response())
+    except PaymentNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found"
+        )
     except InvalidPaymentStatusRequest as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except PaymentStatusProviderError as e:
