@@ -62,6 +62,10 @@ class PaymentBookingAlreadyPaid(InitiatePaymentError):
     pass
 
 
+class PaymentBookingCancelled(InitiatePaymentError):
+    pass
+
+
 class PaymentSystemNotConfigured(InitiatePaymentError):
     pass
 
@@ -116,6 +120,9 @@ class InitiatePayment:
 
         if booking.status == BookingStatus.PAID:
             raise PaymentBookingAlreadyPaid
+
+        if booking.status == BookingStatus.CANCELLED:
+            raise PaymentBookingCancelled("This booking is cancelled")
 
         if not self.payment_initiation_provider.is_configured():
             raise PaymentSystemNotConfigured

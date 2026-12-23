@@ -9,7 +9,10 @@ from backend.application.payments.process_payment_callback import (
     ProcessPaymentCallbackCommand,
     ProcessPaymentCallback,
 )
-from backend.application.payments.payment_status import PaymentStatusLookupError
+from backend.application.payments.payment_status import (
+    PaymentStatusLookupError,
+    resolve_payment_update,
+)
 from backend.models.bookings import BookingStatus
 
 
@@ -21,6 +24,8 @@ class StubCallbackBookingRepository:
         self.booking = booking
         self.lookup_calls = []
         self.status_updates = []
+        self.booking_status = BookingStatus.CONFIRMED
+        self.paid_by = None
 
     def get_payment_callback_booking(
         self, booking_id: str
@@ -28,17 +33,18 @@ class StubCallbackBookingRepository:
         self.lookup_calls.append(booking_id)
         return self.booking
 
-    def update_payment_booking_status(self, booking_id, status: str) -> None:
-        self.status_updates.append({"booking_id": booking_id, "status": status})
-
-    def record_completed_payment(self, booking_id, payment_order_id: str) -> None:
-        self.status_updates.append(
-            {
-                "booking_id": booking_id,
-                "status": BookingStatus.PAID,
-                "payment_order_id": payment_order_id,
-            }
+    def apply_payment_result(self, *, booking_id, payment_order_id, payment_result):
+        update = resolve_payment_update(
+            booking_status=self.booking_status,
+            paid_by=self.paid_by,
+            payment_order_id=payment_order_id,
+            payment_result=payment_result,
         )
+        if update.changed:
+            self.status_updates.append(
+                {"booking_id": booking_id, "status": update.status}
+            )
+        return update
 
 
 class StubPaymentStatusProvider:
@@ -135,7 +141,6 @@ async def test_process_payment_callback_marks_success_and_publishes_event():
         {
             "booking_id": booking.id,
             "status": BookingStatus.PAID,
-            "payment_order_id": "track_123",
         }
     ]
     assert publisher.successful == [

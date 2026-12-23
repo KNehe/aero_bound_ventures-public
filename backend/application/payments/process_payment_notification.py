@@ -3,6 +3,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from backend.application.payments.payment_status import (
+    BookingPaymentUpdate,
     PaymentStatusProvider,
     find_payment_mismatch,
 )
@@ -49,11 +50,9 @@ class PaymentNotificationBookingRepository(Protocol):
         self, booking_id: str
     ) -> PaymentNotificationBookingRecord | None: ...
 
-    def update_payment_booking_status(self, booking_id: UUID, status: str) -> None: ...
-
-    def record_completed_payment(
-        self, booking_id: UUID, payment_order_id: str
-    ) -> None: ...
+    def apply_payment_result(
+        self, *, booking_id: UUID, payment_order_id: str, payment_result: str
+    ) -> BookingPaymentUpdate: ...
 
 
 class PaymentNotificationEventPublisher(Protocol):
@@ -135,31 +134,40 @@ class ProcessPaymentNotification:
         status_code = payment_status.get("status_code")
 
         if status_code == 1:
-            self.booking_repository.record_completed_payment(
-                booking.id, payment_order_id
-            )
-            self.event_publisher.publish_payment_successful(
+            update = self.booking_repository.apply_payment_result(
                 booking_id=booking.id,
-                user_id=booking.user_id,
-                user_email=booking.user_email,
-                pnr=booking.pnr,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.PAID,
             )
+            if update.changed and update.status == BookingStatus.PAID:
+                self.event_publisher.publish_payment_successful(
+                    booking_id=booking.id,
+                    user_id=booking.user_id,
+                    user_email=booking.user_email,
+                    pnr=booking.pnr,
+                )
             return
 
         if status_code == 2:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.FAILED
+            self.booking_repository.apply_payment_result(
+                booking_id=booking.id,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.FAILED,
             )
             return
 
         if status_code == 3:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.REVERSED
+            self.booking_repository.apply_payment_result(
+                booking_id=booking.id,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.REVERSED,
             )
             return
 
-        self.booking_repository.update_payment_booking_status(
-            booking.id, BookingStatus.PENDING
+        self.booking_repository.apply_payment_result(
+            booking_id=booking.id,
+            payment_order_id=payment_order_id,
+            payment_result=BookingStatus.PENDING,
         )
 
     @staticmethod

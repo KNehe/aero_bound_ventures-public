@@ -1,6 +1,7 @@
 """Payment callback and IPN routes against real bookings and the mock gateway."""
 
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,6 +17,7 @@ PAYMENTS_PREFIX = "/api/v1/payments/pesapal"
 def gateway(monkeypatch):
     gateway = MockPaymentGateway()
     monkeypatch.setattr("backend.routers.payments.get_payment_gateway", lambda: gateway)
+    monkeypatch.setattr("backend.routers.payments.kafka_producer", MagicMock())
     return gateway
 
 
@@ -108,3 +110,63 @@ def test_failed_status_lookup_does_not_cancel_paid_booking(
     assert response.json()["status"] in ("error", 500)
     session.refresh(booking)
     assert booking.status == BookingStatus.PAID
+
+
+def set_result(monkeypatch, gateway, payment_order_id: str, status_code: int) -> None:
+    """Make one payment report a different result; others stay completed."""
+    get_payment_status = gateway.get_payment_status
+
+    async def with_result(requested_id: str):
+        payment = await get_payment_status(requested_id)
+        if requested_id == payment_order_id:
+            payment["status_code"] = status_code
+        return payment
+
+    monkeypatch.setattr(gateway, "get_payment_status", with_result)
+
+
+@pytest.mark.parametrize("endpoint", ["callback", "ipn"])
+@pytest.mark.parametrize("old_result", [0, 2, 3])
+def test_old_payment_attempt_does_not_undo_a_paid_booking(
+    client, session, gateway, user, monkeypatch, endpoint, old_result
+):
+    booking = add_booking(session, user, total_price=500.0)
+    first, second = pay(gateway, booking), pay(gateway, booking)
+    set_result(monkeypatch, gateway, first, old_result)
+    notify(client, endpoint, payment_order_id=second, booking=booking)
+
+    response = notify(client, endpoint, payment_order_id=first, booking=booking)
+
+    assert response.json()["status"] in ("success", 200)
+    session.refresh(booking)
+    assert booking.status == BookingStatus.PAID
+    assert booking.payment_order_id == second
+
+
+@pytest.mark.parametrize("endpoint", ["callback", "ipn"])
+def test_replayed_payment_does_not_restore_a_cancelled_booking(
+    client, session, gateway, user, endpoint
+):
+    booking = add_booking(session, user, total_price=500.0)
+    payment_order_id = pay(gateway, booking)
+    notify(client, endpoint, payment_order_id=payment_order_id, booking=booking)
+    booking.status = BookingStatus.CANCELLED
+    session.add(booking)
+    session.commit()
+
+    notify(client, endpoint, payment_order_id=payment_order_id, booking=booking)
+
+    session.refresh(booking)
+    assert booking.status == BookingStatus.CANCELLED
+
+
+def test_payment_success_is_announced_once(client, session, gateway, user):
+    from backend.routers.payments import kafka_producer
+
+    booking = add_booking(session, user, total_price=500.0)
+    payment_order_id = pay(gateway, booking)
+
+    for endpoint in ("callback", "ipn", "callback"):
+        notify(client, endpoint, payment_order_id=payment_order_id, booking=booking)
+
+    assert kafka_producer.send.call_count == 1

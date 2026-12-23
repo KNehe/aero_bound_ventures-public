@@ -4,6 +4,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 from uuid import UUID
 
+from backend.models.bookings import BookingStatus
+
 PAYMENT_COMPLETED = 1
 PAYMENT_CURRENCY = "USD"
 
@@ -61,6 +63,49 @@ class PaymentStatus:
             "currency": self.currency,
             "error": self.error,
         }
+
+
+@dataclass(frozen=True)
+class BookingPaymentUpdate:
+    """The booking's status after a payment result, and whether it changed."""
+
+    status: str
+    changed: bool
+
+
+def resolve_payment_update(
+    *,
+    booking_status: str,
+    paid_by: str | None,
+    payment_order_id: str,
+    payment_result: str,
+) -> BookingPaymentUpdate:
+    """Decide what one payment's result does to a booking.
+
+    A booking can have several payment attempts, and their results can arrive late,
+    twice or out of order. ``paid_by`` is the payment that already paid for it.
+    """
+    unchanged = BookingPaymentUpdate(status=booking_status, changed=False)
+
+    if payment_result == BookingStatus.PAID:
+        if paid_by and booking_status != BookingStatus.REVERSED:
+            return unchanged
+        if paid_by == payment_order_id:
+            return unchanged
+        if booking_status == BookingStatus.CANCELLED:
+            # Record the payment so it can be refunded, but keep it cancelled.
+            return BookingPaymentUpdate(status=booking_status, changed=True)
+        return BookingPaymentUpdate(status=BookingStatus.PAID, changed=True)
+
+    if booking_status == BookingStatus.CANCELLED:
+        return unchanged
+    if payment_result == BookingStatus.REVERSED:
+        if paid_by and paid_by != payment_order_id:
+            return unchanged
+    elif paid_by or booking_status == BookingStatus.PAID:
+        return unchanged
+
+    return BookingPaymentUpdate(status=payment_result, changed=True)
 
 
 def booking_id_from_reference(merchant_reference: Any) -> UUID | None:

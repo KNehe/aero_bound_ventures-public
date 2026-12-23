@@ -19,6 +19,10 @@ from backend.application.bookings.get_booking_details import (
 )
 from backend.application.bookings.get_seat_map import SeatMapBookingRecord
 from backend.application.payments.initiate_payment import PaymentBookingRecord
+from backend.application.payments.payment_status import (
+    BookingPaymentUpdate,
+    resolve_payment_update,
+)
 from backend.application.payments.process_payment_callback import (
     PaymentCallbackBookingRecord,
 )
@@ -28,6 +32,9 @@ from backend.application.payments.process_payment_notification import (
 from backend.application.payments.request_payment_refund import RefundBookingRecord
 from backend.models.bookings import Booking, BookingStatus
 from backend.crud.bookings import get_user_bookings_cursor
+from backend.utils.log_manager import get_app_logger
+
+logger = get_app_logger(__name__)
 
 
 class SqlModelBookingRepository:
@@ -235,30 +242,48 @@ class SqlModelBookingRepository:
             limit=limit,
         )
 
-    def update_payment_booking_status(self, booking_id: UUID, status: str) -> None:
+    def apply_payment_result(
+        self, *, booking_id: UUID, payment_order_id: str, payment_result: str
+    ) -> BookingPaymentUpdate:
+        # Lock and re-read the row: another payment may have finished since the
+        # caller loaded this booking.
         booking = self.session.exec(
-            select(Booking).where(Booking.id == booking_id)
-        ).first()
-        if not booking:
-            return
+            select(Booking)
+            .where(Booking.id == booking_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one()
+        paid_by = booking.payment_order_id
+        update = resolve_payment_update(
+            booking_status=booking.status,
+            paid_by=paid_by,
+            payment_order_id=payment_order_id,
+            payment_result=payment_result,
+        )
+        if update.changed:
+            booking.status = update.status
+            if payment_result == BookingStatus.PAID:
+                booking.payment_order_id = payment_order_id
+            self.session.add(booking)
 
-        booking.status = status
-        self.session.add(booking)
+        is_second_charge = (
+            payment_result == BookingStatus.PAID
+            and paid_by is not None
+            and paid_by != payment_order_id
+            and not update.changed
+        )
+        if update.status != payment_result or is_second_charge:
+            # A completed payment logged here may need to be refunded.
+            logger.warning(
+                "Payment result did not set the booking status: booking_id=%s status=%s "
+                "payment_order_id=%r result=%s",
+                booking_id,
+                booking.status,
+                payment_order_id,
+                payment_result,
+            )
         self.session.commit()
-        self.session.refresh(booking)
-
-    def record_completed_payment(self, booking_id: UUID, payment_order_id: str) -> None:
-        booking = self.session.exec(
-            select(Booking).where(Booking.id == booking_id)
-        ).first()
-        if not booking:
-            return
-
-        booking.status = BookingStatus.PAID
-        booking.payment_order_id = payment_order_id
-        self.session.add(booking)
-        self.session.commit()
-        self.session.refresh(booking)
+        return update
 
     def get_user_booking_to_refund(
         self, *, booking_id: UUID, user_id: UUID

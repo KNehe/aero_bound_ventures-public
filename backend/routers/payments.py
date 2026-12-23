@@ -13,6 +13,7 @@ from backend.application.payments.initiate_payment import (
     PaymentBillingAddress,
     PaymentBookingAccessDenied,
     PaymentBookingAlreadyPaid,
+    PaymentBookingCancelled,
     PaymentBookingNotFound,
     PaymentProviderValidationError,
     PaymentSystemNotConfigured,
@@ -183,6 +184,8 @@ async def initiate_payment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This booking has already been paid",
         )
+    except PaymentBookingCancelled as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except PaymentSystemNotConfigured:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
