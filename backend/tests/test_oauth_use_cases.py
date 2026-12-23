@@ -1,4 +1,3 @@
-import base64
 from uuid import uuid4
 
 import pytest
@@ -7,16 +6,25 @@ from backend.application.oauth.oauth_login import (
     ExternalOAuthUser,
     OAuthAuthorizationCodeMissing,
     OAuthGroupRecord,
+    OAuthLoginAttempt,
     OAuthNotConfigured,
     OAuthProviderReturnedError,
+    OAuthStateInvalid,
     OAuthUserRecord,
     ProcessOAuthCallback,
     StartOAuthLogin,
+    safe_redirect_path,
 )
 
 
 USER_ID = uuid4()
 GROUP_ID = uuid4()
+CALLBACK = {
+    "code": "auth-code",
+    "error": None,
+    "state": "state",
+    "login_token": "login-token",
+}
 
 
 class StubOAuthProvider:
@@ -76,6 +84,21 @@ class StubAccessTokenProvider:
         return f"jwt:{subject}"
 
 
+class StubLoginTokenSigner:
+    def __init__(self, redirect_to: str = "/"):
+        self.signed = []
+        self.redirect_to = redirect_to
+
+    def sign(self, attempt: OAuthLoginAttempt) -> str:
+        self.signed.append(attempt)
+        return "login-token"
+
+    def read(self, login_token: str):
+        if login_token != "login-token":
+            return None
+        return OAuthLoginAttempt(state="state", redirect_to=self.redirect_to)
+
+
 def make_user(*, email: str = "traveler@example.com", auth_provider: str = "email"):
     return OAuthUserRecord(
         id=USER_ID,
@@ -87,21 +110,47 @@ def make_user(*, email: str = "traveler@example.com", auth_provider: str = "emai
     )
 
 
-def test_start_oauth_login_builds_authorization_url_with_encoded_redirect():
+def test_start_oauth_login_uses_a_new_random_state_each_time():
     provider = StubOAuthProvider()
-    use_case = StartOAuthLogin(oauth_provider=provider)
+    signer = StubLoginTokenSigner()
+    use_case = StartOAuthLogin(oauth_provider=provider, login_token_signer=signer)
 
     result = use_case.execute(redirect="/booking/checkout")
+    use_case.execute(redirect="/booking/checkout")
 
-    encoded_state = provider.authorization_states[0]
-    assert base64.urlsafe_b64decode(encoded_state.encode()).decode() == (
-        "/booking/checkout"
+    first, second = provider.authorization_states
+    assert first != second
+    assert len(first) >= 32
+    assert result.url == f"https://accounts.google.com/auth?state={first}"
+    assert result.login_token == "login-token"
+    assert signer.signed[0] == OAuthLoginAttempt(
+        state=first, redirect_to="/booking/checkout"
     )
-    assert result.url == f"https://accounts.google.com/auth?state={encoded_state}"
+
+
+@pytest.mark.parametrize(
+    ("redirect", "expected"),
+    [
+        ("/my?tab=paid#top", "/my?tab=paid#top"),
+        (None, "/"),
+        ("", "/"),
+        ("https://evil.example", "/"),
+        ("//evil.example", "/"),
+        ("/\\evil.example", "/"),
+        ("/\t/evil.example", "/"),
+        ("/\n/evil.example", "/"),
+        ("javascript:alert(1)", "/"),
+    ],
+)
+def test_safe_redirect_path_stays_on_our_site(redirect, expected):
+    assert safe_redirect_path(redirect) == expected
 
 
 def test_start_oauth_login_rejects_missing_provider_config():
-    use_case = StartOAuthLogin(oauth_provider=StubOAuthProvider(configured=False))
+    use_case = StartOAuthLogin(
+        oauth_provider=StubOAuthProvider(configured=False),
+        login_token_signer=StubLoginTokenSigner(),
+    )
 
     with pytest.raises(OAuthNotConfigured):
         use_case.execute(redirect="/")
@@ -118,10 +167,9 @@ async def test_process_oauth_callback_links_existing_email_account():
         oauth_provider=provider,
         user_repository=repository,
         access_token_provider=token_provider,
+        login_token_signer=StubLoginTokenSigner(redirect_to="/dashboard"),
     )
-    state = base64.urlsafe_b64encode("/dashboard".encode()).decode()
-
-    result = await use_case.execute(code="auth-code", error=None, state=state)
+    result = await use_case.execute(**CALLBACK)
 
     assert result.access_token == "jwt:traveler@example.com"
     assert result.redirect_to == "/dashboard"
@@ -142,9 +190,10 @@ async def test_process_oauth_callback_uses_existing_provider_account():
         oauth_provider=provider,
         user_repository=repository,
         access_token_provider=StubAccessTokenProvider(),
+        login_token_signer=StubLoginTokenSigner(),
     )
 
-    result = await use_case.execute(code="auth-code", error=None, state=None)
+    result = await use_case.execute(**CALLBACK)
 
     assert result.user.auth_provider == "google"
     assert result.redirect_to == "/"
@@ -160,9 +209,10 @@ async def test_process_oauth_callback_creates_provider_user_when_missing():
         oauth_provider=provider,
         user_repository=repository,
         access_token_provider=StubAccessTokenProvider(),
+        login_token_signer=StubLoginTokenSigner(),
     )
 
-    result = await use_case.execute(code="auth-code", error=None, state=None)
+    result = await use_case.execute(**CALLBACK)
 
     assert result.user.email == "traveler@example.com"
     assert repository.created_provider_users == [
@@ -176,10 +226,38 @@ async def test_process_oauth_callback_rejects_provider_error_and_missing_code():
         oauth_provider=StubOAuthProvider(),
         user_repository=StubOAuthUserRepository(),
         access_token_provider=StubAccessTokenProvider(),
+        login_token_signer=StubLoginTokenSigner(),
     )
 
     with pytest.raises(OAuthProviderReturnedError):
-        await use_case.execute(code=None, error="access_denied", state=None)
+        await use_case.execute(**{**CALLBACK, "error": "access_denied"})
 
     with pytest.raises(OAuthAuthorizationCodeMissing):
-        await use_case.execute(code=None, error=None, state=None)
+        await use_case.execute(**{**CALLBACK, "code": None})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"state": None},
+        {"state": "another-state"},
+        {"login_token": None},
+        {"login_token": "tampered"},
+    ],
+)
+async def test_process_oauth_callback_rejects_a_login_from_another_browser(changed):
+    provider = StubOAuthProvider()
+    repository = StubOAuthUserRepository()
+    use_case = ProcessOAuthCallback(
+        oauth_provider=provider,
+        user_repository=repository,
+        access_token_provider=StubAccessTokenProvider(),
+        login_token_signer=StubLoginTokenSigner(),
+    )
+
+    with pytest.raises(OAuthStateInvalid):
+        await use_case.execute(**{**CALLBACK, **changed})
+
+    assert provider.fetched_codes == []
+    assert repository.created_provider_users == []

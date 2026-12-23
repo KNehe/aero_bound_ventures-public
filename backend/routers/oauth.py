@@ -7,9 +7,10 @@ This module handles Google OAuth2 login flow:
 """
 
 import os
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, status
 from fastapi.responses import RedirectResponse
 from sqlmodel import Session
 
@@ -17,6 +18,7 @@ from backend.application.oauth.oauth_login import (
     OAuthAuthorizationCodeMissing,
     OAuthNotConfigured,
     OAuthProviderReturnedError,
+    OAuthStateInvalid,
     OAuthTokenExchangeFailed,
     OAuthUserInfoFetchFailed,
     OAuthUserInfoIncomplete,
@@ -28,6 +30,10 @@ from backend.crud.database import get_session
 from backend.infrastructure.oauth.google_oauth_provider import (
     GoogleOAuthProvider,
     GoogleOAuthSettings,
+)
+from backend.infrastructure.oauth.jwt_login_token_signer import (
+    LOGIN_TOKEN_LIFETIME,
+    JwtLoginTokenSigner,
 )
 from backend.infrastructure.oauth.sqlmodel_oauth_user_repository import (
     SqlModelOAuthUserRepository,
@@ -41,6 +47,8 @@ from backend.utils.log_manager import get_app_logger
 
 router = APIRouter(prefix="/auth", tags=["oauth"])
 logger = get_app_logger(__name__)
+
+LOGIN_TOKEN_COOKIE = "oauth_login"
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -70,6 +78,7 @@ def get_start_google_login_use_case(
 ) -> StartOAuthLogin:
     return StartOAuthLogin(
         oauth_provider=GoogleOAuthProvider(settings),
+        login_token_signer=JwtLoginTokenSigner(),
     )
 
 
@@ -81,6 +90,7 @@ def get_process_google_callback_use_case(
         oauth_provider=GoogleOAuthProvider(settings),
         user_repository=SqlModelOAuthUserRepository(session),
         access_token_provider=JwtAccessTokenProvider(),
+        login_token_signer=JwtLoginTokenSigner(),
     )
 
 
@@ -98,7 +108,11 @@ def _to_user_response(user: OAuthUserRecord) -> UserResponse:
 
 
 def _frontend_error_redirect(error: str) -> RedirectResponse:
-    return RedirectResponse(url=f"{get_frontend_url()}/auth/login?error={error}")
+    response = RedirectResponse(
+        url=f"{get_frontend_url()}/auth/login?error={quote(error)}"
+    )
+    response.delete_cookie(LOGIN_TOKEN_COOKIE)
+    return response
 
 
 @router.get("/google")
@@ -121,7 +135,17 @@ async def google_login(
         )
 
     logger.info(f"Initiating Google login with redirect state: {redirect or '/'}")
-    return RedirectResponse(url=authorization_url.url)
+    response = RedirectResponse(url=authorization_url.url)
+    response.set_cookie(
+        key=LOGIN_TOKEN_COOKIE,
+        value=authorization_url.login_token,
+        httponly=True,
+        secure=get_cookie_settings()["secure"],
+        # "lax" still sends it when Google redirects back to us.
+        samesite="lax",
+        max_age=int(LOGIN_TOKEN_LIFETIME.total_seconds()),
+    )
+    return response
 
 
 @router.get("/google/callback")
@@ -129,6 +153,7 @@ async def google_callback(
     code: str | None = None,
     error: str | None = None,
     state: str | None = None,
+    login_token: Annotated[str | None, Cookie(alias=LOGIN_TOKEN_COOKIE)] = None,
     process_google_callback_use_case: ProcessOAuthCallback = Depends(
         get_process_google_callback_use_case
     ),
@@ -141,10 +166,14 @@ async def google_callback(
             code=code,
             error=error,
             state=state,
+            login_token=login_token,
         )
     except OAuthProviderReturnedError as exc:
         logger.error(f"Google OAuth callback error: {exc.error}")
         return _frontend_error_redirect(exc.error)
+    except OAuthStateInvalid:
+        logger.warning("Google OAuth callback state did not match this browser")
+        return _frontend_error_redirect("invalid_state")
     except OAuthAuthorizationCodeMissing:
         logger.error("Google OAuth callback missing code")
         return _frontend_error_redirect("no_code")
@@ -176,5 +205,6 @@ async def google_callback(
         max_age=cookie_settings["max_age"],
         domain=get_cookie_domain(),
     )
+    response.delete_cookie(LOGIN_TOKEN_COOKIE)
 
     return response

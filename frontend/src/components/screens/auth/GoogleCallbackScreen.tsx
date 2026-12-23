@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import useAuth from "@/store/auth";
 import { ADMIN_GROUP_NAME } from "@/constants/auth";
 import { API_UNAVAILABLE_MESSAGE } from "@/lib/api";
+import { getSafeRedirectPath } from "@/lib/safeRedirect";
 
 interface User {
     id: string;
@@ -55,9 +56,9 @@ function GoogleCallbackContent() {
 
                 setUser(authUser);
 
-                const redirectTo = searchParams.get("redirect");
+                const redirectTo = getSafeRedirectPath(searchParams.get("redirect"));
 
-                if (redirectTo && redirectTo !== "/") {
+                if (redirectTo !== "/") {
                     router.push(redirectTo);
                 } else {
                     const isAdmin = user.groups.some((g) => g.name === ADMIN_GROUP_NAME);
