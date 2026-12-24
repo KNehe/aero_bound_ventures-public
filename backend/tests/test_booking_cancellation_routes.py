@@ -16,7 +16,7 @@ BOOKINGS_PREFIX = "/api/v1/booking/flight-orders"
 @pytest.fixture
 def airline(monkeypatch):
     airline = MagicMock()
-    monkeypatch.setattr("backend.routers.flights.flight_service", airline)
+    monkeypatch.setattr("backend.routers.flights.amadeus_flight_service", airline)
     return airline
 
 
