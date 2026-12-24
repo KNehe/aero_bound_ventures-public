@@ -5,86 +5,49 @@
 <h1 align="center">Aero Bound Ventures</h1>
 
 <p align="center">
-  A full-stack flight booking platform built with Next.js, FastAPI, PostgreSQL,
-  Redis, and Kafka.
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/Next.js-000000?logo=next.js&logoColor=white" alt="Next.js" />
-  <img src="https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL" />
-  <img src="https://img.shields.io/badge/Redis-DC382D?logo=redis&logoColor=white" alt="Redis" />
-  <img src="https://img.shields.io/badge/Kafka-231F20?logo=apachekafka&logoColor=white" alt="Kafka" />
-  <img src="https://img.shields.io/badge/Kubernetes-326CE5?logo=kubernetes&logoColor=white" alt="Kubernetes" />
+  The flight booking app built in the YouTube series, with Next.js and FastAPI.
 </p>
 
 > [!WARNING]
-> **Learning project, not production-ready.** This code accompanies the YouTube
-> series. The most serious known payment, refund, cancellation and login bugs are
-> fixed, but known problems remain: ticket files are not private, a repeated
-> booking request can book twice, and emails can be lost. Use mock or sandbox
-> services only. Do not deploy it with real customers or payments.
+> **For learning only. Do not use it with real customers or payments.**
+> Known problems include ticket files that are not private, repeated requests
+> that can book twice, and emails that can be lost. Use test credentials only.
 
-## Overview
+## Features
 
-Aero Bound Ventures integrates flight search, booking, payments, authentication,
-notifications, and administration in one application. The backend can use the
-Amadeus API for live flight data or local fixtures for development and demos.
+- Search, price, book and cancel flights with Amadeus
+- Pay and request refunds with Pesapal
+- Sign in with a password or Google
+- Get email and live notifications
+- Manage bookings, tickets and permissions as an admin
 
-## Core Capabilities
-
-- Search, price, book, and cancel flights
-- Select seats and manage bookings
-- Process Pesapal payments and refunds
-- Authenticate with credentials or Google OAuth
-- Deliver email and real-time notifications through Kafka and Redis
-- Manage bookings, revenue, permissions, and uploaded tickets
-
-## Architecture
+## How it works
 
 ```text
-Next.js frontend
-       |
-       | REST and SSE
-       v
-FastAPI API ---- PostgreSQL
-    |   |
-    |   +------ Redis cache and Pub/Sub
-    |
-    +---------- Kafka ---- notification worker
-    |
-    +---------- Amadeus, Pesapal, Cloudinary, Google OAuth, SMTP
+Next.js ── REST and SSE ── FastAPI ─┬─ PostgreSQL
+                                    ├─ Redis (cache, live updates)
+                                    ├─ Kafka ── worker (emails, notifications)
+                                    └─ Amadeus, Pesapal, Cloudinary, Google
 ```
 
-## Technology
-
-| Area | Main tools |
+| Folder | Contents |
 |---|---|
-| Frontend | Next.js, React, TypeScript, Tailwind CSS, Zustand, TanStack Query |
-| Backend | FastAPI, Python, SQLModel, Alembic, uv |
-| Data and events | PostgreSQL, Redis, Kafka |
-| Infrastructure | Docker Compose, Helm, Kubernetes, Terraform, AWS |
-| Delivery and configuration | GitHub Actions, Doppler |
+| `backend/` | API, worker, migrations, tests and Docker Compose |
+| `frontend/` | Next.js app |
+| `helm/`, `gitops/`, `terraform/` | Kubernetes and AWS deployment |
 
-## Repository Layout
+## Run it locally
 
-```text
-backend/      FastAPI API, worker, migrations, tests, and Docker Compose
-frontend/     Next.js application
-helm/         Backend and DopplerSecret Helm charts
-terraform/    EC2 production and EKS staging infrastructure
-scripts/      Local Kubernetes bootstrap automation
-```
+You need Docker, Node.js 20.9 or later, and your own
+[Doppler](https://docs.doppler.com/docs/install-cli) project containing the
+settings in [`backend/.env.example`](backend/.env.example). Amadeus test
+credentials are required, or the API will not start.
 
-## Local Development
-
-### Backend
-
-Prerequisites: Docker, Docker Compose, and an authenticated
-[Doppler CLI](https://docs.doppler.com/docs/install-cli).
+**Backend**
 
 ```bash
 cd backend
+doppler login
 doppler setup
 export DOPPLER_TOKEN="$(doppler configs tokens create docker --max-age 15m --plain)"
 docker compose up -d --wait db redis kafka
@@ -93,47 +56,34 @@ docker compose run --rm migrate
 docker compose up -d fastapi-app notification-worker
 ```
 
-The API is available at `http://localhost:8000`; its Swagger documentation is
-at `http://localhost:8000/docs`.
+API docs: `http://localhost:8000/docs`
 
-See [backend/README.md](backend/README.md) for configuration, migrations,
-management commands, observability services, and Kubernetes development.
-
-### Frontend
-
-Prerequisite: Node.js 20 or later.
+**Frontend**
 
 ```bash
 cd frontend
 npm install
-cp .env.example .env.local
+echo "NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1" > .env.local
 npm run dev
 ```
 
-The frontend is available at `http://localhost:3000`. Set
-`NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1` in `.env.local`.
+App: `http://localhost:3000`
 
-## Verification
+**Updating an older copy?** Rebuild the backend image, then run
+`docker compose run --rm migrate`.
 
-```bash
-cd backend
-uv run pytest
-cd ../frontend
-npm run lint
-```
+See the [backend guide](backend/README.md) for configuration, migrations and
+deployment.
 
-For infrastructure changes:
+## Run the tests
+
+The backend tests need [uv](https://docs.astral.sh/uv/) and PostgreSQL on port 5432.
 
 ```bash
-terraform -chdir=terraform validate
-terraform -chdir=terraform plan
+docker run -d --rm --name test-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16
+cd backend && PYTHONPATH=..:. doppler run -- uv run pytest
+cd ../frontend && npx tsc --noEmit
 ```
-
-## Deployment
-
-Docker Compose on EC2 remains the production deployment path. EKS is an
-independent, production-like staging environment managed with Terraform, Helm,
-GitHub Actions, and the Doppler Kubernetes Operator.
 
 ## License
 
