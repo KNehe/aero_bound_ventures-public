@@ -5,6 +5,7 @@ import httpx
 
 from backend.application.oauth.oauth_login import (
     ExternalOAuthUser,
+    OAuthEmailNotVerified,
     OAuthTokenExchangeFailed,
     OAuthUserInfoFetchFailed,
     OAuthUserInfoIncomplete,
@@ -72,6 +73,9 @@ class GoogleOAuthProvider:
 
         if not email or not provider_user_id:
             raise OAuthUserInfoIncomplete
+        # Accounts are matched by email, so the person must have proved they own it.
+        if userinfo.get("verified_email") is not True:
+            raise OAuthEmailNotVerified
 
         return ExternalOAuthUser(
             provider_user_id=str(provider_user_id),

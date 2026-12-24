@@ -18,6 +18,13 @@
   <img src="https://img.shields.io/badge/Kubernetes-326CE5?logo=kubernetes&logoColor=white" alt="Kubernetes" />
 </p>
 
+> [!WARNING]
+> **Learning project, not production-ready.** This code accompanies the YouTube
+> series. The most serious known payment, refund, cancellation and login bugs are
+> fixed, but known problems remain: ticket files are not private, a repeated
+> booking request can book twice, and emails can be lost. Use mock or sandbox
+> services only. Do not deploy it with real customers or payments.
+
 ## Overview
 
 Aero Bound Ventures integrates flight search, booking, payments, authentication,

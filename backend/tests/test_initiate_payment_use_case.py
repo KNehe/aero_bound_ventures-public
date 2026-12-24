@@ -9,6 +9,7 @@ from backend.application.payments.initiate_payment import (
     PaymentBillingAddress,
     PaymentBookingAccessDenied,
     PaymentBookingAlreadyPaid,
+    PaymentBookingCancelled,
     PaymentBookingNotFound,
     PaymentBookingRecord,
     PaymentSystemNotConfigured,
@@ -149,13 +150,22 @@ async def test_initiate_payment_rejects_other_users_booking():
 
 
 @pytest.mark.asyncio
-async def test_initiate_payment_rejects_paid_booking():
+@pytest.mark.parametrize(
+    ("booking_status", "error"),
+    [
+        (BookingStatus.PAID, PaymentBookingAlreadyPaid),
+        (BookingStatus.CANCELLED, PaymentBookingCancelled),
+    ],
+)
+async def test_initiate_payment_rejects_paid_or_cancelled_booking(
+    booking_status, error
+):
     user_id = uuid4()
     repository = StubBookingRepository(
         PaymentBookingRecord(
             id=uuid4(),
             user_id=user_id,
-            status=BookingStatus.PAID,
+            status=booking_status,
             total_price=125.5,
         )
     )
@@ -166,7 +176,7 @@ async def test_initiate_payment_rejects_paid_booking():
         default_callback_url="https://default.example.com/payment/callback",
     )
 
-    with pytest.raises(PaymentBookingAlreadyPaid):
+    with pytest.raises(error):
         await use_case.execute(user_id=user_id, command=build_command())
 
     assert provider.calls == []

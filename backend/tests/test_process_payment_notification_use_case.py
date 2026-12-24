@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import pytest
 
+from backend.application.payments.payment_status import resolve_payment_update
 from backend.application.payments.process_payment_notification import (
     PaymentNotificationBookingRecord,
     ProcessPaymentNotification,
@@ -18,6 +19,8 @@ class StubPaymentNotificationBookingRepository:
         self.booking = booking
         self.lookup_calls = []
         self.status_updates = []
+        self.booking_status = BookingStatus.CONFIRMED
+        self.paid_by = None
 
     def get_payment_notification_booking(
         self, booking_id: str
@@ -25,8 +28,18 @@ class StubPaymentNotificationBookingRepository:
         self.lookup_calls.append(booking_id)
         return self.booking
 
-    def update_payment_booking_status(self, booking_id, status: str) -> None:
-        self.status_updates.append({"booking_id": booking_id, "status": status})
+    def apply_payment_result(self, *, booking_id, payment_order_id, payment_result):
+        update = resolve_payment_update(
+            booking_status=self.booking_status,
+            paid_by=self.paid_by,
+            payment_order_id=payment_order_id,
+            payment_result=payment_result,
+        )
+        if update.changed:
+            self.status_updates.append(
+                {"booking_id": booking_id, "status": update.status}
+            )
+        return update
 
 
 class StubPaymentStatusProvider:
@@ -56,6 +69,7 @@ def build_booking() -> PaymentNotificationBookingRecord:
         user_id=uuid4(),
         user_email="traveler@example.com",
         pnr="ABC123",
+        total_price=100.0,
     )
 
 
@@ -70,6 +84,10 @@ def build_use_case(
     )
     provider = StubPaymentStatusProvider(payment_status, error)
     publisher = StubPaymentEventPublisher()
+    if booking is not None and payment_status is not None:
+        payment_status.setdefault(
+            "merchant_reference", f"{repository.booking.id}-1234567890"
+        )
     use_case = ProcessPaymentNotification(
         booking_repository=repository,
         payment_status_provider=provider,
@@ -91,7 +109,7 @@ async def test_process_payment_notification_marks_success_and_publishes_event():
     booking = build_booking()
     use_case, repository, provider, publisher = build_use_case(
         booking=booking,
-        payment_status={"status_code": 1},
+        payment_status={"status_code": 1, "amount": 100, "currency": "USD"},
     )
 
     result = await use_case.execute(build_command())
@@ -105,7 +123,10 @@ async def test_process_payment_notification_marks_success_and_publishes_event():
     assert repository.lookup_calls == ["booking-id"]
     assert provider.calls == ["track_123"]
     assert repository.status_updates == [
-        {"booking_id": booking.id, "status": BookingStatus.PAID}
+        {
+            "booking_id": booking.id,
+            "status": BookingStatus.PAID,
+        }
     ]
     assert publisher.successful == [
         {
@@ -209,7 +230,7 @@ async def test_process_payment_notification_returns_failure_when_booking_not_fou
 
 
 @pytest.mark.asyncio
-async def test_process_payment_notification_marks_cancelled_on_processing_error():
+async def test_process_payment_notification_keeps_booking_status_on_processing_error():
     booking = build_booking()
     use_case, repository, _provider, publisher = build_use_case(
         booking=booking,
@@ -219,9 +240,7 @@ async def test_process_payment_notification_marks_cancelled_on_processing_error(
     result = await use_case.execute(build_command())
 
     assert result.status == 500
-    assert repository.status_updates == [
-        {"booking_id": booking.id, "status": BookingStatus.CANCELLED}
-    ]
+    assert repository.status_updates == []
     assert publisher.successful == []
 
 
@@ -231,10 +250,61 @@ async def test_process_payment_notification_keeps_plain_uuid_reference_intact():
     reference = str(booking.id)
     use_case, repository, _provider, _publisher = build_use_case(
         booking=booking,
-        payment_status={"status_code": 1},
+        payment_status={"status_code": 1, "amount": 100, "currency": "USD"},
     )
 
     result = await use_case.execute(build_command(reference))
 
     assert result.status == 200
     assert repository.lookup_calls == [reference]
+
+
+MISMATCHED_PAYMENTS = [
+    pytest.param({"merchant_reference": f"{uuid4()}-1234567890"}, id="other-booking"),
+    pytest.param({"merchant_reference": None}, id="missing-reference"),
+    pytest.param({"amount": 99.99}, id="underpaid"),
+    pytest.param({"amount": None}, id="missing-amount"),
+    pytest.param({"amount": "NaN"}, id="nan-amount"),
+    pytest.param({"currency": "KES"}, id="other-currency"),
+    pytest.param({"currency": None}, id="missing-currency"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", MISMATCHED_PAYMENTS)
+async def test_process_payment_notification_ignores_completed_payment_not_matching_booking(
+    overrides,
+):
+    use_case, repository, _provider, publisher = build_use_case(
+        payment_status={
+            "status_code": 1,
+            "amount": 100,
+            "currency": "USD",
+            **overrides,
+        },
+    )
+
+    result = await use_case.execute(build_command())
+
+    assert result.status == 500
+    assert repository.status_updates == []
+    assert publisher.successful == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [0, 2, 3])
+async def test_process_payment_notification_ignores_other_bookings_unsuccessful_payment(
+    status_code,
+):
+    use_case, repository, _provider, publisher = build_use_case(
+        payment_status={
+            "status_code": status_code,
+            "merchant_reference": f"{uuid4()}-1234567890",
+        },
+    )
+
+    result = await use_case.execute(build_command())
+
+    assert result.status == 500
+    assert repository.status_updates == []
+    assert publisher.successful == []

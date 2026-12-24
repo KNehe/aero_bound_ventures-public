@@ -1,4 +1,4 @@
-import base64
+import secrets
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
@@ -7,6 +7,14 @@ from uuid import UUID
 @dataclass(frozen=True)
 class OAuthAuthorizationUrl:
     url: str
+    # Kept in the browser that started the login, and checked when it returns.
+    login_token: str
+
+
+@dataclass(frozen=True)
+class OAuthLoginAttempt:
+    state: str
+    redirect_to: str
 
 
 @dataclass(frozen=True)
@@ -52,6 +60,10 @@ class OAuthProviderReturnedError(OAuthError):
         super().__init__(error)
 
 
+class OAuthStateInvalid(OAuthError):
+    pass
+
+
 class OAuthAuthorizationCodeMissing(OAuthError):
     pass
 
@@ -65,6 +77,10 @@ class OAuthUserInfoFetchFailed(OAuthError):
 
 
 class OAuthUserInfoIncomplete(OAuthError):
+    pass
+
+
+class OAuthEmailNotVerified(OAuthError):
     pass
 
 
@@ -96,17 +112,34 @@ class OAuthAccessTokenProvider(Protocol):
     def create_access_token(self, *, subject: str) -> str: ...
 
 
+class OAuthLoginTokenSigner(Protocol):
+    def sign(self, attempt: OAuthLoginAttempt) -> str: ...
+
+    def read(self, login_token: str) -> OAuthLoginAttempt | None:
+        """Return None if the token is expired or was changed."""
+        ...
+
+
 class StartOAuthLogin:
-    def __init__(self, *, oauth_provider: OAuthIdentityProvider):
+    def __init__(
+        self,
+        *,
+        oauth_provider: OAuthIdentityProvider,
+        login_token_signer: OAuthLoginTokenSigner,
+    ):
         self.oauth_provider = oauth_provider
+        self.login_token_signer = login_token_signer
 
     def execute(self, *, redirect: str | None) -> OAuthAuthorizationUrl:
         if not self.oauth_provider.is_configured():
             raise OAuthNotConfigured
 
-        state = _encode_redirect_state(redirect or "/")
+        attempt = OAuthLoginAttempt(
+            state=secrets.token_urlsafe(32), redirect_to=safe_redirect_path(redirect)
+        )
         return OAuthAuthorizationUrl(
-            url=self.oauth_provider.build_authorization_url(state=state)
+            url=self.oauth_provider.build_authorization_url(state=attempt.state),
+            login_token=self.login_token_signer.sign(attempt),
         )
 
 
@@ -117,10 +150,12 @@ class ProcessOAuthCallback:
         oauth_provider: OAuthIdentityProvider,
         user_repository: OAuthUserRepository,
         access_token_provider: OAuthAccessTokenProvider,
+        login_token_signer: OAuthLoginTokenSigner,
     ):
         self.oauth_provider = oauth_provider
         self.user_repository = user_repository
         self.access_token_provider = access_token_provider
+        self.login_token_signer = login_token_signer
 
     async def execute(
         self,
@@ -128,9 +163,19 @@ class ProcessOAuthCallback:
         code: str | None,
         error: str | None,
         state: str | None,
+        login_token: str | None,
     ) -> OAuthCallbackResult:
         if error:
             raise OAuthProviderReturnedError(error)
+
+        # Without this, someone could finish their own login in a victim's browser.
+        attempt = self.login_token_signer.read(login_token) if login_token else None
+        if (
+            not attempt
+            or not state
+            or not secrets.compare_digest(attempt.state.encode(), state.encode())
+        ):
+            raise OAuthStateInvalid
 
         if not code:
             raise OAuthAuthorizationCodeMissing
@@ -158,19 +203,19 @@ class ProcessOAuthCallback:
                 subject=user.email
             ),
             user=user,
-            redirect_to=_decode_redirect_state(state),
+            redirect_to=attempt.redirect_to,
         )
 
 
-def _encode_redirect_state(redirect_to: str) -> str:
-    return base64.urlsafe_b64encode(redirect_to.encode()).decode()
-
-
-def _decode_redirect_state(state: str | None) -> str:
-    if not state:
+def safe_redirect_path(redirect: str | None) -> str:
+    """Return a path on our own site, or "/" if the value could lead elsewhere."""
+    if (
+        not redirect
+        or not redirect.startswith("/")
+        or redirect.startswith("//")
+        # Browsers read "\\" as "/", and drop tabs and newlines.
+        or "\\" in redirect
+        or not redirect.isprintable()
+    ):
         return "/"
-
-    try:
-        return base64.urlsafe_b64decode(state.encode()).decode()
-    except Exception:
-        return "/"
+    return redirect

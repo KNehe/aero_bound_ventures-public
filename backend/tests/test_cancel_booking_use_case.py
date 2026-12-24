@@ -4,6 +4,7 @@ import pytest
 
 from backend.application.bookings.cancel_booking import (
     BookingAlreadyCancelled,
+    BookingCancellationNotConfirmed,
     BookingCannotBeCancelled,
     BookingCancellationRecord,
     BookingNotFound,
@@ -126,7 +127,7 @@ def test_cancel_booking_cancels_upstream_booking_and_publishes_event():
     ]
 
 
-def test_cancel_booking_continues_when_upstream_cancellation_fails():
+def test_cancel_booking_changes_nothing_when_upstream_cancellation_fails():
     booking = build_booking()
     failing_provider = StubBookingCancellationProvider(should_fail=True)
     use_case, repository, _provider, cache, publisher = build_use_case(
@@ -134,15 +135,13 @@ def test_cancel_booking_continues_when_upstream_cancellation_fails():
         provider=failing_provider,
     )
 
-    result = use_case.execute(command=build_command())
+    with pytest.raises(BookingCancellationNotConfirmed):
+        use_case.execute(command=build_command())
 
-    assert result.status == BookingStatus.CANCELLED
     assert failing_provider.calls == ["AMADEUS_ORDER_1"]
-    assert repository.status_updates == [
-        {"booking_id": BOOKING_ID, "status": BookingStatus.CANCELLED},
-    ]
-    assert cache.invalidated_user_ids == [USER_ID]
-    assert publisher.cancelled_events
+    assert repository.status_updates == []
+    assert cache.invalidated_user_ids == []
+    assert publisher.cancelled_events == []
 
 
 def test_cancel_booking_rejects_missing_booking():

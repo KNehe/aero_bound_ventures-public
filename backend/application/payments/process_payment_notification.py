@@ -2,8 +2,15 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
-from backend.application.payments.payment_status import PaymentStatusProvider
+from backend.application.payments.payment_status import (
+    BookingPaymentUpdate,
+    PaymentStatusProvider,
+    find_payment_mismatch,
+)
 from backend.models.bookings import BookingStatus
+from backend.utils.log_manager import get_app_logger
+
+logger = get_app_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -12,6 +19,7 @@ class PaymentNotificationBookingRecord:
     user_id: UUID
     user_email: str
     pnr: str
+    total_price: float
 
 
 @dataclass(frozen=True)
@@ -42,7 +50,9 @@ class PaymentNotificationBookingRepository(Protocol):
         self, booking_id: str
     ) -> PaymentNotificationBookingRecord | None: ...
 
-    def update_payment_booking_status(self, booking_id: UUID, status: str) -> None: ...
+    def apply_payment_result(
+        self, *, booking_id: UUID, payment_order_id: str, payment_result: str
+    ) -> BookingPaymentUpdate: ...
 
 
 class PaymentNotificationEventPublisher(Protocol):
@@ -84,14 +94,33 @@ class ProcessPaymentNotification:
             payment_status = await self.payment_status_provider.get_payment_status(
                 command.payment_order_id
             )
+            mismatch = find_payment_mismatch(
+                booking_id=booking.id,
+                expected_amount=booking.total_price,
+                payment_status=payment_status,
+            )
+            if mismatch:
+                logger.warning(
+                    "Payment notification not applied: booking_id=%s "
+                    "payment_order_id=%r reason=%s",
+                    booking.id,
+                    command.payment_order_id,
+                    mismatch,
+                )
+                return self._failure_response(command)
+
             self._apply_payment_status(
                 booking=booking,
                 payment_status=payment_status,
+                payment_order_id=command.payment_order_id,
             )
             return self._success_response(command)
         except Exception:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.CANCELLED
+            # The payment outcome is unknown, so the booking keeps its current status.
+            logger.exception(
+                "Payment notification failed: booking_id=%s payment_order_id=%r",
+                booking.id,
+                command.payment_order_id,
             )
             return self._failure_response(command)
 
@@ -100,35 +129,45 @@ class ProcessPaymentNotification:
         *,
         booking: PaymentNotificationBookingRecord,
         payment_status: dict[str, Any],
+        payment_order_id: str,
     ) -> None:
         status_code = payment_status.get("status_code")
 
         if status_code == 1:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.PAID
-            )
-            self.event_publisher.publish_payment_successful(
+            update = self.booking_repository.apply_payment_result(
                 booking_id=booking.id,
-                user_id=booking.user_id,
-                user_email=booking.user_email,
-                pnr=booking.pnr,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.PAID,
             )
+            if update.changed and update.status == BookingStatus.PAID:
+                self.event_publisher.publish_payment_successful(
+                    booking_id=booking.id,
+                    user_id=booking.user_id,
+                    user_email=booking.user_email,
+                    pnr=booking.pnr,
+                )
             return
 
         if status_code == 2:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.FAILED
+            self.booking_repository.apply_payment_result(
+                booking_id=booking.id,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.FAILED,
             )
             return
 
         if status_code == 3:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.REVERSED
+            self.booking_repository.apply_payment_result(
+                booking_id=booking.id,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.REVERSED,
             )
             return
 
-        self.booking_repository.update_payment_booking_status(
-            booking.id, BookingStatus.PENDING
+        self.booking_repository.apply_payment_result(
+            booking_id=booking.id,
+            payment_order_id=payment_order_id,
+            payment_result=BookingStatus.PENDING,
         )
 
     @staticmethod

@@ -11,6 +11,7 @@ import {
   apiClient,
   getApiBaseUrl,
 } from "@/lib/api";
+import { getSafeRedirectPath } from "@/lib/safeRedirect";
 
 type AuthMode = "login" | "signup";
 
@@ -29,7 +30,7 @@ function getRedirectTarget(
 export function useLoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo = searchParams.get("redirect") || "/";
+  const redirectTo = getSafeRedirectPath(searchParams.get("redirect"));
 
   const { setUser, isAuthenticated, isHydrated } = useAuth();
 

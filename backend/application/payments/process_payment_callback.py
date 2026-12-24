@@ -3,15 +3,25 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from backend.application.payments.payment_status import (
+    BookingPaymentUpdate,
     PaymentStatusLookupError,
     PaymentStatusProvider,
+    find_payment_mismatch,
 )
 from backend.models.bookings import BookingStatus
+from backend.utils.log_manager import get_app_logger
+
+logger = get_app_logger(__name__)
 
 
 PENDING_PAYMENT_MESSAGE = (
     "Payment is pending. Please complete the payment or try again."
 )
+ALREADY_PAID_MESSAGE = "This booking is already paid"
+CANCELLED_BOOKING_PAID_MESSAGE = (
+    "Payment received, but this booking is cancelled. You can request a refund."
+)
+UNVERIFIED_PAYMENT_MESSAGE = "Payment could not be verified for this booking"
 
 
 @dataclass(frozen=True)
@@ -20,6 +30,7 @@ class PaymentCallbackBookingRecord:
     user_id: UUID
     user_email: str
     pnr: str
+    total_price: float
 
 
 @dataclass(frozen=True)
@@ -57,7 +68,9 @@ class PaymentCallbackBookingRepository(Protocol):
         self, booking_id: str
     ) -> PaymentCallbackBookingRecord | None: ...
 
-    def update_payment_booking_status(self, booking_id: UUID, status: str) -> None: ...
+    def apply_payment_result(
+        self, *, booking_id: UUID, payment_order_id: str, payment_result: str
+    ) -> BookingPaymentUpdate: ...
 
 
 class PaymentCallbackEventPublisher(Protocol):
@@ -139,21 +152,53 @@ class ProcessPaymentCallback:
         payment_status: dict[str, Any],
         payment_order_id: str,
     ) -> ProcessedPaymentCallback:
+        error = payment_status.get("error") or {}
+        is_awaiting_payment = error.get("code") == "payment_details_not_found"
+
+        mismatch = find_payment_mismatch(
+            booking_id=booking.id,
+            expected_amount=booking.total_price,
+            payment_status=payment_status,
+        )
+        if mismatch:
+            logger.warning(
+                "Payment callback not applied: booking_id=%s payment_order_id=%r reason=%s",
+                booking.id,
+                payment_order_id,
+                mismatch,
+            )
+            return ProcessedPaymentCallback(
+                status="pending" if is_awaiting_payment else "error",
+                message=(
+                    PENDING_PAYMENT_MESSAGE
+                    if is_awaiting_payment
+                    else UNVERIFIED_PAYMENT_MESSAGE
+                ),
+                payment_order_id=payment_order_id,
+            )
+
         status_code = payment_status.get("status_code")
 
         if status_code == 1:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.PAID
-            )
-            self.event_publisher.publish_payment_successful(
+            update = self.booking_repository.apply_payment_result(
                 booking_id=booking.id,
-                user_id=booking.user_id,
-                user_email=booking.user_email,
-                pnr=booking.pnr,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.PAID,
             )
+            if update.changed and update.status == BookingStatus.PAID:
+                self.event_publisher.publish_payment_successful(
+                    booking_id=booking.id,
+                    user_id=booking.user_id,
+                    user_email=booking.user_email,
+                    pnr=booking.pnr,
+                )
             return ProcessedPaymentCallback(
                 status="success",
-                message="Payment completed successfully",
+                message=(
+                    CANCELLED_BOOKING_PAID_MESSAGE
+                    if update.status == BookingStatus.CANCELLED
+                    else "Payment completed successfully"
+                ),
                 payment_order_id=payment_order_id,
                 payment_method=payment_status.get("payment_method"),
                 amount=payment_status.get("amount"),
@@ -161,16 +206,21 @@ class ProcessPaymentCallback:
             )
 
         if status_code == 2:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.FAILED
-            )
-            reason = payment_status.get("description", "Unknown error")
-            self.event_publisher.publish_payment_failed(
+            update = self.booking_repository.apply_payment_result(
                 booking_id=booking.id,
-                user_id=booking.user_id,
-                pnr=booking.pnr,
-                reason=reason,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.FAILED,
             )
+            if update.status == BookingStatus.PAID:
+                return self._already_paid(payment_order_id)
+            reason = payment_status.get("description", "Unknown error")
+            if update.changed:
+                self.event_publisher.publish_payment_failed(
+                    booking_id=booking.id,
+                    user_id=booking.user_id,
+                    pnr=booking.pnr,
+                    reason=reason,
+                )
             return ProcessedPaymentCallback(
                 status="failed",
                 message=f"Payment failed: {reason}",
@@ -178,20 +228,27 @@ class ProcessPaymentCallback:
             )
 
         if status_code == 3:
-            self.booking_repository.update_payment_booking_status(
-                booking.id, BookingStatus.REVERSED
+            update = self.booking_repository.apply_payment_result(
+                booking_id=booking.id,
+                payment_order_id=payment_order_id,
+                payment_result=BookingStatus.REVERSED,
             )
+            if update.status == BookingStatus.PAID:
+                return self._already_paid(payment_order_id)
             return ProcessedPaymentCallback(
                 status="reversed",
                 message="Payment was reversed",
                 payment_order_id=payment_order_id,
             )
 
-        self.booking_repository.update_payment_booking_status(
-            booking.id, BookingStatus.PENDING
+        update = self.booking_repository.apply_payment_result(
+            booking_id=booking.id,
+            payment_order_id=payment_order_id,
+            payment_result=BookingStatus.PENDING,
         )
-        error = payment_status.get("error", {})
-        if error and error.get("code") == "payment_details_not_found":
+        if update.status == BookingStatus.PAID:
+            return self._already_paid(payment_order_id)
+        if is_awaiting_payment:
             return ProcessedPaymentCallback(
                 status="pending",
                 message=PENDING_PAYMENT_MESSAGE,
@@ -207,6 +264,14 @@ class ProcessPaymentCallback:
             payment_order_id=payment_order_id,
         )
 
+    @staticmethod
+    def _already_paid(payment_order_id: str) -> ProcessedPaymentCallback:
+        return ProcessedPaymentCallback(
+            status="success",
+            message=ALREADY_PAID_MESSAGE,
+            payment_order_id=payment_order_id,
+        )
+
     def _handle_processing_error(
         self,
         *,
@@ -214,8 +279,12 @@ class ProcessPaymentCallback:
         payment_order_id: str,
         error: Exception,
     ) -> ProcessedPaymentCallback:
-        self.booking_repository.update_payment_booking_status(
-            booking.id, BookingStatus.CANCELLED
+        # The payment outcome is unknown, so the booking keeps its current status.
+        logger.error(
+            "Payment callback failed: booking_id=%s payment_order_id=%r",
+            booking.id,
+            payment_order_id,
+            exc_info=error,
         )
         return ProcessedPaymentCallback(
             status="error",

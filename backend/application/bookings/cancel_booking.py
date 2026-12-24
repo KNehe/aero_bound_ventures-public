@@ -3,6 +3,9 @@ from typing import Protocol
 from uuid import UUID
 
 from backend.models.bookings import BookingStatus
+from backend.utils.log_manager import get_app_logger
+
+logger = get_app_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,14 @@ class BookingAlreadyCancelled(CancelBookingError):
 
 class BookingCannotBeCancelled(CancelBookingError):
     pass
+
+
+class BookingCancellationNotConfirmed(CancelBookingError):
+    def __init__(self):
+        super().__init__(
+            "We couldn't confirm the cancellation with the airline, so this booking "
+            "is not marked as cancelled. Please try again or contact support."
+        )
 
 
 class BookingCancellationRepository(Protocol):
@@ -106,8 +117,12 @@ class CancelBooking:
         if booking.flight_order_id:
             try:
                 self.booking_cancellation_provider.cancel_order(booking.flight_order_id)
-            except Exception:
-                pass
+            except Exception as error:
+                # The airline may still hold the seat, so keep the booking as it is.
+                logger.exception(
+                    "Airline cancellation not confirmed: booking_id=%s", booking.id
+                )
+                raise BookingCancellationNotConfirmed from error
 
         self.booking_repository.update_booking_status(
             booking.id, BookingStatus.CANCELLED
